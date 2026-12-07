@@ -1,253 +1,209 @@
-(() => {
-  'use strict';
 
-  const $ = id => document.getElementById(id);
-  const MATCH_KEY = 'footsimu.matches.v1';
-  const TOKEN_KEY = 'footsimu.footballDataToken';
-  const DEFAULT_START = '2026-11-07';
-  let matches = loadSavedMatches();
-  let busy = false;
+let timer = null;
+let minute = 0;
+let running = false;
 
-  function loadSavedMatches() {
-    try {
-      const data = JSON.parse(localStorage.getItem(MATCH_KEY) || '[]');
-      return Array.isArray(data) ? data : [];
-    } catch { return []; }
+let score = [0, 0];
+let stats = {
+  shots: [0, 0],
+  shotsOn: [0, 0],
+  corners: [0, 0],
+  yellow: [0, 0]
+};
+
+let teams = ["", ""];
+
+function random(min, max) {
+  return Math.floor(Math.random() * (max - min + 1)) + min;
+}
+
+function comment(message, event = "⚽") {
+  const box = document.getElementById("commentary");
+
+  const welcome = box.querySelector(".welcome");
+  if (welcome) welcome.remove();
+
+  const item = document.createElement("div");
+  item.className = "event";
+
+  const time = document.createElement("strong");
+  time.textContent = minute + "' ";
+
+  item.append(time, document.createTextNode(event + " " + message));
+  box.prepend(item);
+}
+
+function updateScore() {
+  document.getElementById("score1").textContent = score[0];
+  document.getElementById("score2").textContent = score[1];
+  document.getElementById("minute").textContent = minute + "'";
+}
+
+function updateStats() {
+  let possession = random(42, 58);
+
+  document.getElementById("pos1").textContent = possession + "%";
+  document.getElementById("pos2").textContent = (100 - possession) + "%";
+  document.getElementById("posBar").style.width = possession + "%";
+
+  ["shots", "shotsOn", "corners", "yellow"].forEach(key => {
+    document.getElementById(key + "1").textContent = stats[key][0];
+    document.getElementById(key + "2").textContent = stats[key][1];
+  });
+}
+
+function simulateEvent() {
+  let team = random(0, 1);
+  let events = [
+    "Belle action offensive !",
+    "Tentative de tir !",
+    "Le gardien réalise un bel arrêt !",
+    "Le ballon passe juste à côté !",
+    "Une belle occasion pour " + teams[team] + " !",
+    "Le milieu récupère le ballon !"
+  ];
+
+  let chance = Math.random();
+
+  if (chance < 0.12) {
+    stats.shots[team]++;
+    stats.shotsOn[team]++;
+
+    if (Math.random() < 0.32) {
+      score[team]++;
+      comment("BUUUUT ! " + teams[team] + " marque !", "🥅");
+    } else {
+      comment("Tir cadré de " + teams[team] + ", arrêté par le gardien !", "🧤");
+    }
+
+  } else if (chance < 0.32) {
+    stats.shots[team]++;
+    comment("Tir non cadré de " + teams[team] + ".", "⚽");
+
+  } else if (chance < 0.38) {
+    stats.corners[team]++;
+    comment("Corner pour " + teams[team] + ".", "🚩");
+
+  } else if (chance < 0.42) {
+    stats.yellow[team]++;
+    comment("Carton jaune pour " + teams[team] + " !", "🟨");
+
+  } else {
+    comment(events[random(0, events.length - 1)], "📢");
   }
-  function saveMatches() { localStorage.setItem(MATCH_KEY, JSON.stringify(matches)); }
-  function dayOffset(day, count) {
-    const date = new Date(`${day}T12:00:00`);
-    date.setDate(date.getDate() + count);
-    return date.toISOString().slice(0, 10);
+
+  updateScore();
+  updateStats();
+}
+
+function startMatch() {
+  if (running) return;
+
+  teams[0] = document.getElementById("team1").value;
+  teams[1] = document.getElementById("team2").value;
+
+  if (teams[0] === teams[1]) {
+    alert("Choisis deux équipes différentes !");
+    return;
   }
-  function escapeHtml(value) {
-    return String(value ?? '').replace(/[&<>"']/g, char => ({
-      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
-    })[char]);
-  }
-  function initials(value) {
-    return String(value || '?').trim().split(/\s+/).slice(0, 2).map(part => part[0] || '').join('').toUpperCase();
-  }
-  function toast(message) {
-    const element = $('toast');
-    element.textContent = message;
-    element.classList.add('show');
-    window.setTimeout(() => element.classList.remove('show'), 2600);
-  }
-  function range() { return { from: $('startDate').value, to: $('endDate').value }; }
-  function dateOf(match) { return String(match.utcDate || match.date || '').slice(0, 10); }
-  function within(match, from, to) {
-    const date = dateOf(match);
-    return Boolean(date && from && to && date >= from && date <= to);
-  }
-  function visibleMatches() {
-    const { from, to } = range();
-    return matches.filter(match => within(match, from, to))
-      .sort((a, b) => new Date(a.utcDate || a.date) - new Date(b.utcDate || b.date));
-  }
-  function poisson(mean, goals) {
-    let probability = Math.exp(-mean);
-    for (let n = 1; n <= goals; n++) probability *= mean / n;
-    return probability;
-  }
-  function predict(homeXg, awayXg) {
-    const homeMean = Math.max(.1, Math.min(5, Number(homeXg) || 1.45));
-    const awayMean = Math.max(.1, Math.min(5, Number(awayXg) || 1.12));
-    let home = 0, draw = 0, away = 0, bestProbability = -1, scoreHome = 0, scoreAway = 0;
-    for (let homeGoals = 0; homeGoals <= 8; homeGoals++) {
-      for (let awayGoals = 0; awayGoals <= 8; awayGoals++) {
-        const probability = poisson(homeMean, homeGoals) * poisson(awayMean, awayGoals);
-        if (homeGoals > awayGoals) home += probability;
-        else if (homeGoals === awayGoals) draw += probability;
-        else away += probability;
-        if (probability > bestProbability) {
-          bestProbability = probability;
-          scoreHome = homeGoals;
-          scoreAway = awayGoals;
-        }
+
+  resetData();
+
+  running = true;
+  document.getElementById("team1").disabled = true;
+  document.getElementById("team2").disabled = true;
+  document.getElementById("startBtn").disabled = true;
+
+  document.getElementById("name1").textContent = teams[0];
+  document.getElementById("name2").textContent = teams[1];
+
+  document.getElementById("status").textContent = "🔴 MATCH EN COURS";
+
+  comment("Coup d'envoi ! Le match commence.", "🏁");
+
+  // Une minute de jeu simulée toutes les 300 ms
+  timer = setInterval(() => {
+    minute++;
+
+    if (minute === 46) {
+      comment("C'est la mi-temps !", "⏸️");
+    }
+
+    if (minute <= 90 && minute !== 46) {
+      if (Math.random() < 0.7) {
+        simulateEvent();
       }
     }
-    return { scoreHome, scoreAway, home, draw, away };
-  }
-  function formatDate(value, withTime = true) {
-    return new Intl.DateTimeFormat('fr-FR', {
-      weekday: 'short', day: 'numeric', month: 'short',
-      ...(withTime ? { hour: '2-digit', minute: '2-digit' } : {})
-    }).format(new Date(value));
-  }
-  function setLabels() {
-    const { from, to } = range();
-    if (!from || !to) {
-      $('weekLabel').textContent = 'Choisissez les dates';
-      $('resultRange').textContent = '';
-      return;
+
+    updateScore();
+    updateStats();
+
+    if (minute >= 90) {
+      finishMatch();
     }
-    const format = day => new Intl.DateTimeFormat('fr-FR', {
-      day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC'
-    }).format(new Date(`${day}T12:00:00Z`));
-    $('weekLabel').textContent = `${format(from)} — ${format(to)}`;
-    $('resultRange').textContent = `${format(from)} au ${format(to)}`;
-  }
-  function renderEmpty() {
-    const empty = document.createElement('div');
-    empty.className = 'empty';
-    empty.innerHTML = '<strong>Aucun match dans cette période.</strong><br>Connectez une source de calendrier ou ajoutez vos rencontres pour lancer les simulations.<br><button class="btn btn-quiet" id="emptyAdd">＋ Ajouter un match</button>';
-    $('matchList').replaceChildren(empty);
-    $('emptyAdd').addEventListener('click', addManualMatch);
-    $('avgScore').textContent = '—';
-    $('homeFav').textContent = '—';
-  }
-  function renderMatch(match) {
-    const prediction = predict(match.homeXg, match.awayXg);
-    const card = document.createElement('article');
-    card.className = 'match-card';
-    card.innerHTML = `
-      <div class="match-meta"><strong>${escapeHtml(match.competition || 'Match')}</strong><br>${escapeHtml(formatDate(match.utcDate || match.date))}${match.source === 'manual' ? ' · Manuel' : ''}</div>
-      <div class="teams">
-        <div class="team"><span class="crest">${escapeHtml(initials(match.homeTeam))}</span>${escapeHtml(match.homeTeam || 'Domicile')}</div>
-        <div class="team"><span class="crest">${escapeHtml(initials(match.awayTeam))}</span>${escapeHtml(match.awayTeam || 'Extérieur')}</div>
-      </div>
-      <div class="prediction"><div class="pred-label">Score simulé</div><div class="score">${prediction.scoreHome}<i>–</i>${prediction.scoreAway}</div></div>
-      <div class="chance"><span><b>${Math.round(prediction.home * 100)}%</b>1</span><span><b>${Math.round(prediction.draw * 100)}%</b>N</span><span><b>${Math.round(prediction.away * 100)}%</b>2</span></div>
-      <div class="edit-xg"><span>Buts attendus :</span>
-        <label>Dom. <input class="home-xg" aria-label="Buts attendus domicile" type="number" min="0.1" max="5" step="0.05" value="${Number(match.homeXg) || 1.45}"></label>
-        <label>Ext. <input class="away-xg" aria-label="Buts attendus extérieur" type="number" min="0.1" max="5" step="0.05" value="${Number(match.awayXg) || 1.12}"></label>
-        <button class="remove" type="button">Supprimer</button>
-      </div>`;
-    const update = () => {
-      match.homeXg = Number(card.querySelector('.home-xg').value);
-      match.awayXg = Number(card.querySelector('.away-xg').value);
-      saveMatches();
-      render();
-    };
-    card.querySelector('.home-xg').addEventListener('change', update);
-    card.querySelector('.away-xg').addEventListener('change', update);
-    card.querySelector('.remove').addEventListener('click', () => {
-      matches = matches.filter(item => item.id !== match.id);
-      saveMatches();
-      render();
-      toast('Rencontre supprimée.');
-    });
-    return { card, prediction };
-  }
-  function render() {
-    setLabels();
-    const list = visibleMatches();
-    $('matchCount').textContent = String(list.length);
-    $('simCount').innerHTML = `${list.length}<em> scénarios</em>`;
-    $('matchList').replaceChildren();
-    if (!list.length) { renderEmpty(); return; }
 
-    let totalGoals = 0;
-    let homeFavorites = 0;
-    list.forEach(match => {
-      const { card, prediction } = renderMatch(match);
-      totalGoals += prediction.scoreHome + prediction.scoreAway;
-      if (prediction.home > prediction.away) homeFavorites++;
-      $('matchList').append(card);
-    });
-    $('avgScore').innerHTML = `${(totalGoals / list.length).toFixed(1)} <em>buts</em>`;
-    $('homeFav').textContent = `${Math.round(homeFavorites / list.length * 100)}%`;
-  }
-  function addManualMatch() {
-    const home = window.prompt('Équipe à domicile :');
-    if (!home?.trim()) return;
-    const away = window.prompt('Équipe à l’extérieur :');
-    if (!away?.trim()) return;
-    const { from } = range();
-    const value = window.prompt('Date et heure locales (AAAA-MM-JJTHH:MM) :', `${from}T18:00`);
-    if (!value || Number.isNaN(new Date(value).getTime())) { toast('Date invalide.'); return; }
-    const date = new Date(value).toISOString();
-    matches.push({
-      id: `manual-${Date.now()}`, date, utcDate: date,
-      homeTeam: home.trim(), awayTeam: away.trim(), competition: 'Match ajouté',
-      homeXg: 1.45, awayXg: 1.12, source: 'manual'
-    });
-    saveMatches();
-    render();
-    toast('Match ajouté — ajustez les buts attendus.');
-  }
-  async function fetchMatches() {
-    if (busy) return;
-    const token = localStorage.getItem(TOKEN_KEY);
-    if (!token) {
-      $('apiPanel').classList.add('open');
-      $('apiToken').focus();
-      toast('Ajoutez votre clé API pour continuer.');
-      return;
-    }
-    const { from, to } = range();
-    if (!from || !to || from > to) { toast('Vérifiez les dates sélectionnées.'); return; }
+  }, 300);
+}
 
-    busy = true;
-    $('loadMatches').disabled = true;
-    $('loadMatches').textContent = 'Chargement…';
-    try {
-      const url = `https://api.football-data.org/v4/matches?dateFrom=${encodeURIComponent(from)}&dateTo=${encodeURIComponent(to)}`;
-      const response = await fetch(url, { headers: { 'X-Auth-Token': token } });
-      if (!response.ok) {
-        if (response.status === 403) throw new Error('Accès refusé : vérifiez la clé ou votre offre.');
-        if (response.status === 429) throw new Error('Limite de requêtes atteinte. Réessayez plus tard.');
-        throw new Error(`Erreur API (${response.status}).`);
-      }
-      const data = await response.json();
-      const fetched = (data.matches || []).map(item => ({
-        id: `api-${item.id}`, utcDate: item.utcDate, date: item.utcDate,
-        homeTeam: item.homeTeam?.name || 'Domicile', awayTeam: item.awayTeam?.name || 'Extérieur',
-        competition: item.competition?.name || 'Compétition', homeXg: 1.45, awayXg: 1.12, source: 'api'
-      }));
-      matches = matches.filter(match => match.source !== 'api' || !within(match, from, to));
-      matches.push(...fetched);
-      saveMatches();
-      render();
-      $('apiStatus').textContent = 'API connectée';
-      $('apiDot').classList.add('live');
-      toast(fetched.length ? `${fetched.length} match(s) actualisé(s).` : 'Aucun match sur cette période.');
-    } catch (error) {
-      toast(error.message || 'Impossible de contacter l’API.');
-    } finally {
-      busy = false;
-      $('loadMatches').disabled = false;
-      $('loadMatches').textContent = 'Actualiser les matchs';
-    }
-  }
-  function saveToken() {
-    const token = $('apiToken').value.trim();
-    if (!token) { toast('Collez votre clé API.'); return; }
-    localStorage.setItem(TOKEN_KEY, token);
-    $('apiPanel').classList.remove('open');
-    $('apiStatus').textContent = 'Clé enregistrée';
-    toast('Clé enregistrée dans ce navigateur.');
-  }
-  function shiftWeek(steps) {
-    const start = dayOffset($('startDate').value, steps * 7);
-    $('startDate').value = start;
-    $('endDate').value = dayOffset(start, 6);
-    render();
-  }
+function finishMatch() {
+  clearInterval(timer);
+  running = false;
 
-  $('startDate').value = DEFAULT_START;
-  $('endDate').value = dayOffset(DEFAULT_START, 6);
-  const savedToken = localStorage.getItem(TOKEN_KEY);
-  if (savedToken) { $('apiToken').value = savedToken; $('apiStatus').textContent = 'Clé enregistrée'; }
+  document.getElementById("status").textContent = "🏁 MATCH TERMINÉ";
 
-  $('startDate').addEventListener('change', () => {
-    if ($('startDate').value && $('endDate').value < $('startDate').value) $('endDate').value = $('startDate').value;
-    render();
-  });
-  $('endDate').addEventListener('change', render);
-  $('prevWeek').addEventListener('click', () => shiftWeek(-1));
-  $('nextWeek').addEventListener('click', () => shiftWeek(1));
-  $('addMatch').addEventListener('click', addManualMatch);
-  $('loadMatches').addEventListener('click', fetchMatches);
-  $('apiToggle').addEventListener('click', () => $('apiPanel').classList.toggle('open'));
-  $('saveToken').addEventListener('click', saveToken);
-  $('clearToken').addEventListener('click', () => {
-    localStorage.removeItem(TOKEN_KEY);
-    $('apiToken').value = '';
-    $('apiStatus').textContent = 'Mode manuel';
-    $('apiDot').classList.remove('live');
-    toast('Clé API effacée.');
-  });
-  render();
-})();
+  let winner = score[0] > score[1]
+    ? teams[0]
+    : score[1] > score[0]
+    ? teams[1]
+    : "Match nul";
+
+  comment("Fin du match ! Résultat : " +
+    score[0] + " - " + score[1] + ". " +
+    (winner === "Match nul" ? "Match nul !" : "Victoire de " + winner + " !"),
+    "🏆");
+
+  document.getElementById("startBtn").disabled = false;
+  document.getElementById("startBtn").textContent = "▶ REJOUER";
+  document.getElementById("team1").disabled = false;
+  document.getElementById("team2").disabled = false;
+}
+
+function resetData() {
+  clearInterval(timer);
+
+  minute = 0;
+  score = [0, 0];
+
+  stats = {
+    shots: [0, 0],
+    shotsOn: [0, 0],
+    corners: [0, 0],
+    yellow: [0, 0]
+  };
+
+  document.getElementById("commentary").innerHTML = "";
+  document.getElementById("startBtn").textContent = "▶ MATCH EN COURS";
+
+  updateScore();
+  updateStats();
+}
+
+function resetMatch() {
+  clearInterval(timer);
+
+  running = false;
+
+  resetData();
+
+  document.getElementById("status").textContent = "EN ATTENTE";
+  document.getElementById("name1").textContent = "Real Madrid";
+  document.getElementById("name2").textContent = "FC Barcelone";
+
+  document.getElementById("team1").disabled = false;
+  document.getElementById("team2").disabled = false;
+  document.getElementById("startBtn").disabled = false;
+  document.getElementById("startBtn").textContent = "▶ LANCER LE MATCH";
+
+  document.getElementById("commentary").innerHTML =
+    '<p class="welcome">Les commentaires apparaîtront ici au lancement du match.</p>';
+}
